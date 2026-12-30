@@ -74,8 +74,7 @@ def encrypt_password(password, public_key_b64):
 def send_email(subject, body, recipient_email, sender_email, smtp_auth_code):
     """Sends an email notification."""
     if not sender_email or not smtp_auth_code:
-        print(f"[-] Error: Sender email and SMTP auth code must be provided for email notification.")
-        return
+        raise RuntimeError("Missing SMTP settings")
 
     message = MIMEText(body, 'plain', 'utf-8')
     message['From'] = Header(f"Fudan Grade Monitor <{sender_email}>")
@@ -83,13 +82,12 @@ def send_email(subject, body, recipient_email, sender_email, smtp_auth_code):
     message['Subject'] = Header(subject)
 
     try:
-        smtp_obj = smtplib.SMTP_SSL(SMTP_SERVER, SMTP_PORT)
-        smtp_obj.login(sender_email, smtp_auth_code)
-        smtp_obj.sendmail(sender_email, recipient_email, message.as_string())
-        smtp_obj.quit()
-        print(f"[+] Email notification sent to {recipient_email}")
-    except Exception as e:
-        print(f"[-] Error sending email: {e}")
+        with smtplib.SMTP_SSL(SMTP_SERVER, SMTP_PORT, timeout=30) as smtp:
+            smtp.login(sender_email, smtp_auth_code)
+            smtp.sendmail(sender_email, recipient_email, message.as_string())
+    except Exception as exc:
+        raise RuntimeError(f"SMTP failed ({type(exc).__name__}), snapshot unchanged") from None
+    print("[+] SMTP accepted notification")
 
 def get_course_credits(session, semester_id, grade_sheet_id, course_code, course_name):
     """Fetches course credits using the new course info API."""
@@ -296,18 +294,8 @@ def compare_and_notify(new_grades_data):
     stu_id = os.environ.get("StuId")
     recipient_email = f"{stu_id}@m.fudan.edu.cn" if stu_id else None
     smtp_auth_code = os.environ.get("QQ_SMTP")
-
-    # UISPsw is needed for key generation implicitly by get_encryption_key
-    # We check required vars for email and basic logic here
-    if not smtp_auth_code:
-        print(f"[-] Error: QQ_SMTP environment variable must be set for email notification.")
-        return
-    if not sender_email:
-        print("[-] Error: QQ_EMAIL_SENDER environment variable must be set.")
-        return
-    if not stu_id:
-        print("[-] Error: StuId environment variable must be set to determine recipient email.")
-        return
+    if not all((smtp_auth_code, sender_email, stu_id)):
+        raise RuntimeError("Missing QQ_SMTP, QQ_EMAIL_SENDER or StuId")
 
     key = get_encryption_key()
 
@@ -333,14 +321,14 @@ def compare_and_notify(new_grades_data):
     
     # Flatten old grades for easier lookup (courseCode -> grade_entry)
     old_grades_flat = {}
-    for semester_grades in old_grades_data.get('semesterId2studentGrades', {}).values():
+    for semester_id, semester_grades in old_grades_data.get('semesterId2studentGrades', {}).items():
         for grade_entry in semester_grades:
-            old_grades_flat[grade_entry['courseCode']] = grade_entry
+            old_grades_flat[(semester_id, grade_entry['courseCode'])] = grade_entry
     
     for semester_id, new_semester_grades in new_grades_data['semesterId2studentGrades'].items():
         for new_grade_entry in new_semester_grades:
             course_code = new_grade_entry['courseCode']
-            old_grade_entry = old_grades_flat.get(course_code)
+            old_grade_entry = old_grades_flat.get((semester_id, course_code))
 
             if old_grade_entry is None:
                 new_grades_found.append({
